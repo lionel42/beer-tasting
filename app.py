@@ -320,11 +320,56 @@ def page_stats():
                 f"{n_w} beers rated by all", delta_color="off", delta_arrow="off",
                 help="0 = everyone ranks the beers differently, 1 = identical rankings.")
 
-    tabs = st.tabs(["🏆 Ranking", "🧑‍🤝‍🧑 People", "🧬 Taste clusters", "🗺️ Preference map",
-                    "📈 Does it matter?"])
+    tabs = st.tabs(["🥇 Leaderboard", "🏆 Ranking", "🧑‍🤝‍🧑 People", "🧬 Taste clusters",
+                    "🗺️ Preference map", "📈 Does it matter?"])
+
+    # Leaderboard -------------------------------------------------------------
+    with tabs[0]:
+        # In blind mode, styles would give away which beer is which
+        award_meta = meta.drop(columns="style") if is_blind() else meta
+        cards = stats.awards(M, award_meta)
+        for group in dict.fromkeys(c["group"] for c in cards):
+            st.subheader(group)
+            group_cards = [c for c in cards if c["group"] == group]
+            for start in range(0, len(group_cards), 4):
+                cols = st.columns(4)
+                for col, card in zip(cols, group_cards[start:start + 4]):
+                    with col.container(border=True, height="stretch"):
+                        st.caption(f"{card['icon']} {card['title'].upper()}")
+                        st.markdown(f"**{card['winner']}**")
+                        st.caption(card["detail"])
+
+        st.subheader("Beer leaderboard")
+        st.dataframe(
+            stats.beer_leaderboard(M), width="stretch", height=35 * (len(M) + 1) + 3,
+            column_config={
+                "mean": st.column_config.ProgressColumn(
+                    "mean", min_value=1, max_value=10, format="%.2f"),
+                **{c: st.column_config.NumberColumn(c, format="%.2f")
+                   for c in ["median", "σ", "range"]},
+                "fair rank": st.column_config.NumberColumn(
+                    "fair rank", help="Rank after correcting for harsh / generous raters"),
+                "move": st.column_config.TextColumn(
+                    "move", help="Places gained (▲) or lost (▼) with the fair ranking"),
+            },
+        )
+        st.subheader("Taster leaderboard")
+        st.dataframe(
+            stats.person_leaderboard(M), width="stretch", height=35 * (M.shape[1] + 1) + 3,
+            column_config={
+                **{c: st.column_config.NumberColumn(c, format="%.2f")
+                   for c in ["mean", "σ"]},
+                "generosity": st.column_config.NumberColumn(
+                    "generosity", format="%+.2f",
+                    help="Average points above (+) or below (–) the group on the same beers"),
+                "agreement": st.column_config.NumberColumn(
+                    "agreement", format="%.2f",
+                    help="Spearman correlation with the average of everyone else"),
+            },
+        )
 
     # Ranking -----------------------------------------------------------------
-    with tabs[0]:
+    with tabs[1]:
         corrected = st.toggle(
             "Correct for harsh / generous raters (z-scores)",
             help="Each person's scores are standardised to mean 0, std 1 before averaging.",
@@ -364,7 +409,7 @@ def page_stats():
         )
 
     # People ------------------------------------------------------------------
-    with tabs[1]:
+    with tabs[2]:
         ps = stats.person_summary(M)
         g = ps["generosity"].sort_values()
         fig = go.Figure(go.Bar(
@@ -398,7 +443,7 @@ def page_stats():
         st.dataframe(stats.hot_takes(M).round(2), hide_index=True, width="stretch")
 
     # Taste clusters ----------------------------------------------------------
-    with tabs[2]:
+    with tabs[3]:
         st.write("Beers are grouped by **how people reacted to them**, not by their label: "
                  "two beers end up together when the same people liked them.")
         max_k = min(8, len(M) - 1)
@@ -426,7 +471,7 @@ def page_stats():
                          width="stretch")
 
     # Preference map ----------------------------------------------------------
-    with tabs[3]:
+    with tabs[4]:
         beers_xy, people_xy, var = stats.preference_map(M)
         st.write("**Internal preference map** (PCA). Beers close together were liked by "
                  "the same people. Each arrow is a person pointing towards what they like; "
@@ -460,7 +505,7 @@ def page_stats():
         st.plotly_chart(fig, width="stretch")
 
     # Does it matter? ---------------------------------------------------------
-    with tabs[4]:
+    with tabs[5]:
         options = {"Price": "price", "ABV %": "abv", "IBU (bitterness)": "ibu",
                    "Tasting order (palate fatigue?)": "position"}
         options = {k: v for k, v in options.items() if meta[v].notna().sum() >= 3}

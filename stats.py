@@ -166,3 +166,163 @@ def trend(x: pd.Series, y: pd.Series) -> dict | None:
     res = spearmanr(x[ok], y[ok])
     return {"slope": slope, "intercept": intercept, "rho": res.statistic, "p": res.pvalue,
             "n": int(ok.sum())}
+
+
+# --- leaderboard ------------------------------------------------------------
+
+MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
+
+
+def beer_leaderboard(M: pd.DataFrame) -> pd.DataFrame:
+    """One row per beer, ranked by mean, with who gave the extreme scores."""
+    S = beer_summary(M)
+    rank = S["mean"].rank(ascending=False, method="min").astype(int)
+    rank_z = S["mean_z"].rank(ascending=False, method="min").astype(int)
+    out = pd.DataFrame({
+        "rank": rank.map(lambda r: f"{MEDALS.get(r, '')} {r}".strip()),
+        "mean": S["mean"],
+        "median": S["median"],
+        "σ": S["std"],
+        "best": S["max"],
+        "best by": M.idxmax(axis=1).reindex(S.index),
+        "worst": S["min"],
+        "worst by": M.idxmin(axis=1).reindex(S.index),
+        "range": S["max"] - S["min"],
+        "n": S["n"],
+        # rank once harsh/generous raters are corrected for, and how far the beer moves
+        "fair rank": rank_z,
+        "move": (rank - rank_z).map(lambda d: f"▲{d}" if d > 0 else f"▼{-d}" if d < 0 else "="),
+    })
+    return out
+
+
+def person_leaderboard(M: pd.DataFrame) -> pd.DataFrame:
+    """One row per participant: their style as a rater and their favourites."""
+    P = person_summary(M)
+    return pd.DataFrame({
+        "mean": P["mean"],
+        "σ": P["std"],
+        "lowest": P["min"],
+        "highest": P["max"],
+        "generosity": P["generosity"],
+        "agreement": P["agreement"],
+        "10s given": (M >= 10).sum(),
+        "favourite": M.idxmax(),
+        "least favourite": M.idxmin(),
+    }).loc[P.index]
+
+
+def awards(M: pd.DataFrame, meta: pd.DataFrame) -> list[dict]:
+    """Extreme stats as award cards: dicts with group, icon, title, winner, detail.
+
+    meta is indexed like M's rows and may hold 'position', 'price' and 'style'.
+    Awards that need more data than available are simply left out.
+    """
+    out: list[dict] = []
+
+    def add(group, icon, title, winner, detail):
+        out.append({"group": group, "icon": icon, "title": title,
+                    "winner": str(winner), "detail": detail})
+
+    S = beer_summary(M)
+    P = person_summary(M)
+    Z = zscore(M)
+    dev = Z.sub(Z.mean(axis=1), axis=0)          # how far each person is from the group
+    scores = M.stack().dropna()                  # (beer, participant) -> score
+
+    # Beers
+    add("Beers", "🏆", "Champion", S["mean"].idxmax(), f"{S['mean'].max():.2f} average")
+    add("Beers", "🥄", "Wooden spoon", S["mean"].idxmin(), f"{S['mean'].min():.2f} average")
+    rated3 = S[S["n"] >= 3]
+    if len(rated3) >= 2:
+        add("Beers", "⚔️", "Most divisive", rated3["std"].idxmax(),
+            f"σ = {rated3['std'].max():.2f}, from {S.loc[rated3['std'].idxmax(), 'min']:g} "
+            f"to {S.loc[rated3['std'].idxmax(), 'max']:g}")
+        add("Beers", "🤝", "Total consensus", rated3["std"].idxmin(),
+            f"σ = {rated3['std'].min():.2f}, everyone roughly agrees")
+    ranks = S["mean"].rank(ascending=False) - S["mean_z"].rank(ascending=False)
+    if ranks.max() >= 2:
+        add("Beers", "🚀", "Underdog", ranks.idxmax(),
+            f"climbs {ranks.max():.0f} places once harsh critics are corrected for")
+    if "price" in meta and meta["price"].notna().sum() >= 2:
+        value = (S["mean"] / meta["price"].reindex(S.index)).dropna()
+        value = value[np.isfinite(value)]
+        if len(value) >= 2:
+            add("Beers", "💰", "Best value", value.idxmax(),
+                f"{value.max():.2f} points per unit of price")
+            add("Beers", "💸", "Rip-off", value.idxmin(),
+                f"only {value.min():.2f} points per unit of price")
+
+    # Single scores
+    top, low = scores.max(), scores.min()
+    (b, p), n_top = scores.idxmax(), int((scores == top).sum())
+    add("Moments", "💯", "Highest score", f"{p} → {b}",
+        f"{top:g}/10" + (f" (and {n_top - 1} more)" if n_top > 1 else ""))
+    (b, p), n_low = scores.idxmin(), int((scores == low).sum())
+    add("Moments", "💀", "Lowest score", f"{p} → {b}",
+        f"{low:g}/10" + (f" (and {n_low - 1} more)" if n_low > 1 else ""))
+    hot = dev.stack().dropna()
+    if not hot.empty and hot.abs().max() > 0:
+        (b, p) = hot.abs().idxmax()
+        add("Moments", "🔥", "Hottest take", f"{p} → {b}",
+            f"gave {M.loc[b, p]:g} while the group averaged {M.loc[b].mean():.1f}")
+
+    # People
+    add("People", "😇", "Most generous", P["generosity"].idxmax(),
+        f"{P['generosity'].max():+.2f} points vs. the group")
+    add("People", "😈", "Harshest critic", P["generosity"].idxmin(),
+        f"{P['generosity'].min():+.2f} points vs. the group")
+    agree = P["agreement"].dropna()
+    if len(agree) >= 2:
+        add("People", "🐑", "Most mainstream", agree.idxmax(),
+            f"agrees with the rest at r = {agree.max():.2f}")
+        add("People", "🦄", "Contrarian", agree.idxmin(),
+            f"agrees with the rest at r = {agree.min():.2f}")
+    spread = P["std"].dropna()
+    if len(spread) >= 2:
+        add("People", "🎢", "Uses the whole scale", spread.idxmax(),
+            f"σ = {spread.max():.2f}, from {P.loc[spread.idxmax(), 'min']:g} "
+            f"to {P.loc[spread.idxmax(), 'max']:g}")
+        add("People", "😑", "Fence sitter", spread.idxmin(),
+            f"σ = {spread.min():.2f}, everything is 'fine'")
+    tens = (M >= 10).sum()
+    if tens.max() > 0:
+        add("People", "🎉", "Hands out 10s", tens.idxmax(), f"{tens.max()} perfect scores")
+    decimals = (M.stack() % 1 != 0).groupby(level=1).mean()
+    if decimals.max() > 0:
+        add("People", "🤓", "Decimal nerd", decimals.idxmax(),
+            f"{decimals.max():.0%} of their scores have decimals")
+
+    # Taste
+    C = person_correlation(M)
+    pr = pairs(C)
+    if not pr.empty:
+        add("Taste", "👯", "Taste twins", f"{pr['a'].iloc[0]} & {pr['b'].iloc[0]}",
+            f"r = {pr['r'].iloc[0]:.2f}")
+        add("Taste", "🥊", "Nemeses", f"{pr['a'].iloc[-1]} & {pr['b'].iloc[-1]}",
+            f"r = {pr['r'].iloc[-1]:.2f}")
+    if "position" in meta:
+        pos = meta["position"].reindex(M.index)
+        fatigue = pd.Series({p: _corr(pos, M[p], min_periods=4) for p in M.columns}).dropna()
+        if len(fatigue):
+            if fatigue.min() < 0:
+                add("Taste", "🥱", "Palate fatigue", fatigue.idxmin(),
+                    f"scores drop as the night goes on (ρ = {fatigue.min():.2f})")
+            if fatigue.max() > 0:
+                add("Taste", "🥴", "Happier every beer", fatigue.idxmax(),
+                    f"scores rise as the night goes on (ρ = {fatigue.max():.2f})")
+    if "style" in meta and meta["style"].notna().any():
+        style = meta["style"].reindex(M.index)
+        # each person's average deviation from the group, per style seen at least twice
+        counts = style.value_counts()
+        multi = style[style.isin(counts[counts >= 2].index)]
+        if not multi.empty:
+            fan = dev.loc[multi.index].groupby(multi).mean().stack()
+            if not fan.empty:
+                (s, p) = fan.idxmax()
+                add("Taste", "❤️", "Style fanboy", f"{p} ❤️ {s}",
+                    f"{fan.max():+.2f} σ above the group on {s}")
+                (s, p) = fan.idxmin()
+                add("Taste", "🙅", "Style hater", f"{p} ✗ {s}",
+                    f"{fan.min():+.2f} σ below the group on {s}")
+    return out
