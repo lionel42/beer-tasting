@@ -108,19 +108,20 @@ def cluster_order(C: pd.DataFrame) -> list:
     return [C.index[i] for i in leaves_list(L)]
 
 
-def preference_map(M: pd.DataFrame):
+def preference_map(M: pd.DataFrame, n_components: int = 2):
     """Internal preference mapping (MDPREF): PCA of the beers x participants z-matrix.
 
-    Beers become points in a 2-D 'taste space'; each participant becomes an arrow
+    Beers become points in an n-D 'taste space' (2-D by default); each participant becomes an arrow
     pointing to the beers they like. Returns (beer_coords, person_loadings, explained).
     """
     # PCA centres each participant column (already ~0 after z-scoring), so beers keep
     # their overall-liking offset and well-liked beers land where most arrows point.
     X = _filled_z(M)
-    pca = PCA(n_components=2)
+    pca = PCA(n_components=n_components)
     scores = pca.fit_transform(X.values)
-    beers = pd.DataFrame(scores, index=X.index, columns=["PC1", "PC2"])
-    loadings = pd.DataFrame(pca.components_.T, index=X.columns, columns=["PC1", "PC2"])
+    cols = [f"PC{i + 1}" for i in range(n_components)]
+    beers = pd.DataFrame(scores, index=X.index, columns=cols)
+    loadings = pd.DataFrame(pca.components_.T, index=X.columns, columns=cols)
     return beers, loadings, pca.explained_variance_ratio_
 
 

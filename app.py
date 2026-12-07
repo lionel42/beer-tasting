@@ -6,6 +6,7 @@ import time
 
 import numpy as np
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -229,7 +230,10 @@ def page_scoring():
     rated = grid.notna().sum(axis=1).astype(str) + f"/{len(people)}"
     # Scores are edited as text so both "7.5" and "7,5" work (number cells mangle commas)
     grid = grid.map(lambda v: "" if pd.isna(v) else f"{v:g}")
-    grid.insert(0, "Beer", labels.values)
+    # Separate numeric column so sorting goes 1, 2, …, 10 rather than "#1", "#10", "#2"
+    grid.insert(0, "#", beers["position"].astype(int).values)
+    if not is_blind():
+        grid.insert(1, "Beer", beers["name"].values)
     grid["Rated"] = rated
     grid = grid.reset_index(drop=True)
 
@@ -269,8 +273,9 @@ def page_scoring():
     st.data_editor(
         grid, key=key, on_change=save_scores, hide_index=True, width="stretch",
         height=min(38 * (len(grid) + 1) + 3, 800), num_rows="fixed",
-        disabled=["Beer", "Rated"],
+        disabled=["#", "Beer", "Rated"],
         column_config={
+            "#": st.column_config.NumberColumn("#", pinned=True, width="small", format="%d"),
             "Beer": st.column_config.TextColumn("Beer", pinned=True),
             "Rated": st.column_config.TextColumn("Rated", width="small"),
             **{
@@ -295,6 +300,94 @@ def page_scoring():
 
 
 # --- Stats ------------------------------------------------------------------
+
+def spider(scores: pd.DataFrame, picked: list, height: int = 550) -> go.Figure:
+    """Spider chart of selected rows of scores (one polygon per row, one spoke per column).
+
+    The radial range covers the whole table so charts stay comparable while picking rows;
+    a dashed ring marks 0.
+    """
+    spokes = list(scores.columns)
+    theta = spokes + spokes[:1]                  # repeat the first spoke to close the shape
+    lo, hi = float(scores.values.min()), float(scores.values.max())
+    pad = 0.05 * (hi - lo)
+    palette = px.colors.qualitative.Plotly
+    fig = go.Figure(go.Scatterpolar(
+        r=[0] * len(theta), theta=theta, mode="lines", showlegend=False, hoverinfo="skip",
+        line=dict(color=GRAY, dash="dash", width=1),
+    ))
+    for i, row in enumerate(picked):
+        r = scores.loc[row].tolist()
+        fig.add_trace(go.Scatterpolar(
+            r=r + r[:1], theta=theta, name=str(row), fill="toself", opacity=0.6,
+            line=dict(color=palette[i % len(palette)], width=2),
+            hovertemplate="<b>%{fullData.name}</b><br>%{theta}: %{r:.2f}<extra></extra>",
+        ))
+    fig.update_layout(
+        height=height, margin=dict(t=30, l=40, r=40, b=30),
+        polar=dict(radialaxis=dict(range=[lo - pad, hi + pad], showticklabels=True)),
+    )
+    return fig
+
+
+def preference_map_nd(M: pd.DataFrame, summary: pd.DataFrame, clusters: pd.Series):
+    """Preference map with 3-6 components: a rotatable 3-D scatter of the first three,
+    plus spider charts of every component for beers and for people."""
+    # PCA can't have more components than beers or people
+    max_d = min(6, *M.shape)
+    st.subheader("🧊 More taste dimensions")
+    n = (st.slider("Number of taste axes", 3, max_d, max_d, key="pca_dims")
+         if max_d > 3 else 3)
+    beers_n, people_n, var = stats.preference_map(M, n_components=n)
+    names = {f"PC{i + 1}": f"PC{i + 1} ({v:.0%})" for i, v in enumerate(var)}
+    beers_n, people_n = beers_n.rename(columns=names), people_n.rename(columns=names)
+    axes = list(names.values())
+    st.caption(f"{n} axes explain {var.sum():.0%} of the variance in scores "
+               f"({', '.join(axes)}). Later axes explain less and are noisier.")
+
+    # 3-D scatter of the first three axes
+    scale = np.abs(beers_n.values[:, :3]).max() / max(np.abs(people_n.values[:, :3]).max(),
+                                                     1e-9) * 0.9
+    fig = go.Figure()
+    for name, (x, y, z) in people_n.iloc[:, :3].iterrows():   # people: lines from origin
+        fig.add_trace(go.Scatter3d(
+            x=[0, x * scale], y=[0, y * scale], z=[0, z * scale], mode="lines+text",
+            text=["", name], textfont=dict(color=ORANGE), line=dict(color=ORANGE, width=4),
+            showlegend=False, hoverinfo="skip",
+        ))
+    fig.add_trace(go.Scatter3d(
+        x=beers_n[axes[0]], y=beers_n[axes[1]], z=beers_n[axes[2]], mode="markers+text",
+        text=beers_n.index, name="Beers",
+        marker=dict(size=6, color=BLUE, line=dict(width=1, color="white")),
+        customdata=np.stack([summary.loc[beers_n.index, "mean"],
+                             clusters.loc[beers_n.index]], axis=1),
+        hovertemplate="<b>%{text}</b><br>mean %{customdata[0]:.2f}"
+                      "<br>cluster %{customdata[1]}<extra></extra>",
+    ))
+    fig.update_layout(
+        title="First three axes (drag to rotate)", height=700, showlegend=False,
+        margin=dict(t=40, l=0, r=0, b=0),
+        scene=dict(xaxis_title=axes[0], yaxis_title=axes[1], zaxis_title=axes[2],
+                   aspectmode="data"),
+    )
+    st.plotly_chart(fig, width="stretch")
+
+    st.subheader("🕸️ Spider maps")
+    st.caption("One spoke per taste axis. The centre is the lowest value on the chart, "
+               "not zero; the dashed ring marks 0. A beer and a person that stick out on "
+               "the same spokes are a good match: that person tends to like that beer.")
+    left, right = st.columns(2)
+    with left:
+        ranked = list(summary.index)
+        picked = st.multiselect("Beers", ranked, default=ranked[:5], key="spider_beers")
+        if picked:
+            st.plotly_chart(spider(beers_n, picked), width="stretch")
+    with right:
+        people = list(people_n.index)
+        picked = st.multiselect("People", people, default=people[:5], key="spider_people")
+        if picked:
+            st.plotly_chart(spider(people_n, picked), width="stretch")
+
 
 def page_stats():
     st.header("Stats")
@@ -503,6 +596,12 @@ def page_stats():
             xaxis=dict(zeroline=True), margin=dict(t=30, l=10, r=10, b=10),
         )
         st.plotly_chart(fig, width="stretch")
+
+        if min(M.shape) < 3:
+            st.info("The 3-D map and spider maps need at least 3 rated beers and "
+                    "3 participants.")
+        else:
+            preference_map_nd(M, summary, clusters)
 
     # Does it matter? ---------------------------------------------------------
     with tabs[5]:
